@@ -1,0 +1,32 @@
+<IfModule mod_rewrite.c>
+    <IfModule mod_negotiation.c>
+        Options -MultiViews -Indexes
+    </IfModule>
+
+    RewriteEngine On
+
+    # Restrict admin panel and admin API routes to newadmin.mydupay.com only
+    RewriteCond %{HTTP_HOST} !^newadmin\.mydupay\.com(:[0-9]+)?$ [NC]
+    RewriteRule ^(adminoffice|api/admin)(/|$) - [F,L]
+
+    # Strip /public/ from externally requested URLs without looping internal rewrites.
+    RewriteCond %{THE_REQUEST} \s/+public/([^\s?]*) [NC]
+    RewriteRule ^ /%1 [L,R=301]
+
+    # Deny direct access to secrets, logs, backups, and runtime metadata.
+    <FilesMatch "(?i)(firebase_credentials\.json|payment_log\.txt|flutterwave_log\.txt|error_log|GeneralH\.txt|\.env|\.(log|bak|sql|zip|tar|gz|aab|apk))$">
+        Require all denied
+    </FilesMatch>
+
+    # Handle Authorization Header
+    RewriteCond %{HTTP:Authorization} .
+    RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+
+    # Trailing slash redirect disabled: in cPanel public_html->public/ rewrites,
+    # Apache prepends /public/ to relative 301 targets.
+
+    # Send Requests To Front Controller...
+    RewriteCond %{REQUEST_FILENAME} !-d
+    RewriteCond %{REQUEST_FILENAME} !-f
+    RewriteRule ^ index.php [L]
+</IfModule>

@@ -1,0 +1,154 @@
+workflows:
+  ios-workflow:
+    name: iOS Release & Distribution
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    working_directory: mobile
+
+    integrations:
+      app_store_connect: "ilemhendia hope"
+
+    environment:
+      vars:
+        APP_STORE_APPLE_ID: 6479637481
+        BUNDLE_ID: "com.my.dupay.app.new"
+      flutter: stable
+      xcode: latest
+      cocoapods: default
+
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: main
+          include: true
+          source: true
+        - pattern: otp-flow-schema-reconciled
+          include: true
+          source: true
+
+    scripts:
+      - name: Set up Firebase config
+        script: |
+          if [ -n "$GOOGLE_SERVICE_INFO_PLIST" ]; then
+            echo "$GOOGLE_SERVICE_INFO_PLIST" | base64 --decode > ios/Runner/GoogleService-Info.plist 2>/dev/null || echo "$GOOGLE_SERVICE_INFO_PLIST" > ios/Runner/GoogleService-Info.plist
+            echo "GoogleService-Info.plist placed from environment variable."
+          elif [ ! -f "ios/Runner/GoogleService-Info.plist" ]; then
+            echo "Generating fallback GoogleService-Info.plist for Xcode compilation..."
+            echo "PD94bWwgdmVyc2lvbj0gMS4wIGVuY29kaW5nPVVURi04Pz4KPCFET0NUWVBFIHBsaXN0IFBVQkxJQyAtLy9BcHBsZS8vRFREIFBMSVNUIDEuMC8vRU4gaHR0cDovL3d3dy5hcHBsZS5jb20vRFREcy9Qcm9wZXJ0eUxpc3QtMS4wLmR0ZD4KPHBsaXN0IHZlcnNpb249MS4wPgo8ZGljdD4KCTxrZXk+QVBJX0tFWTwva2V5PgoJPHN0cmluZz5BSXphU3lEdW1teUtleUZvckJ1aWxkT25seTEyMzQ1Njc4OTwvc3RyaW5nPgoJPGtleT5HQ01fU0VOREVSX0lEPC9rZXk+Cgk8c3RyaW5nPjEyMzQ1Njc4OTAxMjwvc3RyaW5nPgoJPGtleT5QTElTVF9WRVJTSU9OPC9rZXk+Cgk8c3RyaW5nPjE8L3N0cmluZz4KCTxrZXk+QlVORExFX0lEPC9rZXk+Cgk8c3RyaW5nPmNvbS5teS5kdXBheS5hcHAubmV3PC9zdHJpbmc+Cgk8a2V5PlBST0pFQ1RfSUQ8L2tleT4KCTxzdHJpbmc+ZHVwYXktYXBwPC9zdHJpbmc+Cgk8a2V5PlNUT1JBR0VfQlVDS0VUPC9rZXk+Cgk8c3RyaW5nPmR1cGF5LWFwcC5hcHBzcG90LmNvbTwvc3RyaW5nPgoJPGtleT5JU19BRFNfRU5BQkxFRDwva2V5PgoJPGZhbHNlLz4KCTxrZXk+SVNfQU5BTFlUSUNTX0VOQUJMRUQ8L2tleT4KCTxmYWxzZS8+Cgk8a2V5PklTX0FQUElOVklURV9FTkFCTEVEPC9rZXk+Cgk8dHJ1ZS8+Cgk8a2V5PklTX0dDTV9FTkFCTEVEPC9rZXk+Cgk8dHJ1ZS8+Cgk8a2V5PklTX1NJR05JTl9FTkFCTEVEPC9rZXk+Cgk8dHJ1ZS8+Cgk8a2V5PkdPT0dMRV9BUFBfSUQ8L2tleT4KCTxzdHJpbmc+MToxMjM0NTY3ODkwMTI6aW9zOmFiY2RlZjEyMzQ1Njc4OTA8L3N0cmluZz4KPC9kaWN0Pgo8L3BsaXN0Pg==" | base64 --decode > ios/Runner/GoogleService-Info.plist
+            echo "Fallback GoogleService-Info.plist generated successfully."
+          fi
+
+      - name: Get Flutter packages
+        script: |
+          flutter packages pub get
+
+      - name: Install CocoaPods
+        script: |
+          flutter build ios --config-only --no-codesign
+          cd ios && pod install --repo-update
+
+      - name: Set up code signing and auto-create provisioning profile
+        script: |
+          keychain initialize
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          mkdir -p "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+          app-store-connect fetch-signing-files "com.my.dupay.app.new" \
+            --type IOS_APP_STORE \
+            --profiles-dir="$HOME/Library/MobileDevice/Provisioning Profiles" \
+            --create
+          keychain add-certificates
+
+          PROV_FILE=$(find ~/Library -name "*.mobileprovision" 2>/dev/null | head -n 1)
+          if [ -n "$PROV_FILE" ]; then
+            cp "$PROV_FILE" "$HOME/Library/MobileDevice/Provisioning Profiles/" 2>/dev/null || true
+            cp "$PROV_FILE" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/" 2>/dev/null || true
+            PROV_UUID=$(security cms -D -i "$PROV_FILE" | grep -A1 "<key>UUID</key>" | grep "<string>" | sed -e 's/.*<string>//' -e 's/<\/string>.*//' | tr -d ' \r\n')
+            PROV_NAME=$(security cms -D -i "$PROV_FILE" | grep -A1 "<key>Name</key>" | grep "<string>" | sed -e 's/.*<string>//' -e 's/<\/string>.*//' | tr -d '\r\n')
+            echo "Provisioning profile identified: Name='$PROV_NAME', UUID='$PROV_UUID', Path='$PROV_FILE'"
+
+            xcode-project use-profiles --project ios/Runner.xcodeproj --profile "$PROV_FILE" --archive-method=app-store --export-options-plist=/Users/builder/export_options.plist || true
+
+            # Explicitly set PROVISIONING_PROFILE_SPECIFIER in project.pbxproj
+            sed -i '' "s/PROVISIONING_PROFILE_SPECIFIER = \"\"/PROVISIONING_PROFILE_SPECIFIER = \"$PROV_NAME\"/g" ios/Runner.xcodeproj/project.pbxproj
+            sed -i '' "s/PROVISIONING_PROFILE_SPECIFIER = ''/PROVISIONING_PROFILE_SPECIFIER = \"$PROV_NAME\"/g" ios/Runner.xcodeproj/project.pbxproj
+
+            # Create ExportOptions.plist for manual distribution
+            printf '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n  <key>method</key>\n  <string>app-store</string>\n  <key>teamID</key>\n  <string>VDFCU7TD4W</string>\n  <key>signingStyle</key>\n  <string>manual</string>\n  <key>signingCertificate</key>\n  <string>Apple Distribution</string>\n  <key>provisioningProfiles</key>\n  <dict>\n    <key>com.my.dupay.app.new</key>\n    <string>%s</string>\n  </dict>\n</dict>\n</plist>\n' "$PROV_NAME" > /Users/builder/export_options.plist
+
+            # If the profile contains Push Notifications capability, adapt Runner.entitlements
+            if security cms -D -i "$PROV_FILE" 2>/dev/null | grep -q "aps-environment"; then
+              echo "Provisioning profile contains Push Notifications capability. Injecting aps-environment..."
+              printf '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n\t<key>aps-environment</key>\n\t<string>production</string>\n</dict>\n</plist>\n' > ios/Runner/Runner.entitlements
+            fi
+          else
+            echo "Warning: No .mobileprovision file located in ~/Library"
+            xcode-project use-profiles --project ios/Runner.xcodeproj --archive-method=app-store --export-options-plist=/Users/builder/export_options.plist || true
+          fi
+
+          echo "=== Project PBXPROJ signing diff ==="
+          git diff ios/Runner.xcodeproj/project.pbxproj || true
+          echo "=== Export options plist ==="
+          cat /Users/builder/export_options.plist 2>/dev/null || true
+
+      - name: Build iOS Release IPA
+        script: |
+          if [ -f "/Users/builder/export_options.plist" ]; then
+            flutter build ipa --release \
+              --export-options-plist=/Users/builder/export_options.plist
+          else
+            flutter build ipa --release
+          fi
+
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - mobile/build/ios/ipa/*.ipa
+      - build/ios/archive/*.xcarchive
+      - mobile/build/ios/archive/*.xcarchive
+      - /tmp/xcodebuild_logs/*.log
+
+    publishing:
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: true
+
+  android-workflow:
+    name: Android Workflow
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    working_directory: mobile
+    environment:
+      flutter: stable
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: main
+          include: true
+          source: true
+        - pattern: otp-flow-schema-reconciled
+          include: true
+          source: true
+    scripts:
+      - name: Set up Firebase config
+        script: |
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            echo "$GOOGLE_SERVICES_JSON" | base64 --decode > android/app/google-services.json 2>/dev/null || echo "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
+            echo "google-services.json placed from environment variable."
+          elif [ ! -f "android/app/google-services.json" ]; then
+            echo "Generating fallback google-services.json for Android build..."
+            echo "ewogICBwcm9qZWN0X2luZm86IHsKICAgIHByb2plY3RfbnVtYmVyOiAxMjM0NTY3ODkwMTIsCiAgICBwcm9qZWN0X2lkOiBkdXBheS1hcHAsCiAgICBzdG9yYWdlX2J1Y2tldDogZHVwYXktYXBwLmFwcHNwb3QuY29tCiAgfSwKICBjbGllbnQ6IFsKICAgIHsKICAgICAgY2xpZW50X2luZm86IHsKICAgICAgICBtb2JpbGVzZGtfYXBwX2lkOiAxOjEyMzQ1Njc4OTAxMjphbmRyb2lkOmFiY2RlZjEyMzQ1Njc4OTAsCiAgICAgICAgYW5kcm9pZF9jbGllbnRfaW5mbzogewogICAgICAgICAgcGFja2FnZV9uYW1lOiBjb20ubXkuZHVwYXkuYXBwLm5ldwogICAgICAgIH0KICAgICAgfSwKICAgICAgYXBpX2tleTogWwogICAgICAgIHsKICAgICAgICAgIGN1cnJlbnRfa2V5OiBBSXphU3lEdW1teUtleUZvckJ1aWxkT25seTEyMzQ1Njc4OQogICAgICAgIH0KICAgICAgXQogICAgfQogIF0sCiAgY29uZmlndXJhdGlvbl92ZXJzaW9uOiAxCn0=" | base64 --decode > android/app/google-services.json
+            echo "Fallback google-services.json generated successfully."
+          fi
+      - name: Get Flutter packages
+        script: |
+          flutter packages pub get
+      - name: Build Android App Bundle and APK
+        script: |
+          flutter build appbundle --release
+          flutter build apk --release
+    artifacts:
+      - mobile/build/app/outputs/**/*.aab
+      - mobile/build/app/outputs/**/*.apk
+      - build/app/outputs/**/*.aab
+      - build/app/outputs/**/*.apk
